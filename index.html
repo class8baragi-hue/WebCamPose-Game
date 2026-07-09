@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>실시간 2인용 포즈 대결</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe 라이브러리 -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+
+    <style>
+        /* 트랜지션 효과로 막대그래프가 부드럽게 움직이도록 설정 */
+        .score-bar {
+            transition: width 0.1s ease-out;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen flex flex-col font-sans">
+
+    <!-- 상단 헤더 -->
+    <header class="p-6 text-center shadow-md bg-gray-800 flex flex-col items-center relative">
+        <h1 class="text-3xl font-bold text-white tracking-wide">
+            <span class="text-blue-400">PLAYER 1</span> 
+            <span class="text-gray-400 mx-2">VS</span> 
+            <span class="text-red-400">PLAYER 2</span>
+        </h1>
+        <p class="text-gray-400 mt-2 mb-4">각자의 화면 영역 안에서 최대한 많이 움직이세요!</p>
+        
+        <!-- 중앙 타이머 및 시작 버튼 -->
+        <div class="flex flex-col items-center gap-4">
+            <div class="bg-gray-900 border-2 border-yellow-500 rounded-xl px-8 py-3 shadow-[0_0_15px_rgba(234,179,8,0.3)] flex items-center gap-3">
+                <span class="text-lg text-gray-300 font-bold">남은 시간:</span>
+                <span class="text-4xl font-black text-yellow-400 font-mono" id="timerDisplay">30</span>
+            </div>
+            <button id="startGameBtn" class="px-8 py-3 bg-yellow-500 hover:bg-yellow-400 text-gray-900 rounded-full font-bold text-xl transition-transform transform hover:scale-105 shadow-xl">
+                게임 시작 (30초)
+            </button>
+        </div>
+    </header>
+
+    <!-- 막대 그래프 영역 -->
+    <div class="w-full max-w-6xl mx-auto px-4 mt-6 grid grid-cols-2 gap-4">
+        <!-- P1 점수 바 -->
+        <div class="flex flex-col items-start w-full">
+            <div class="flex justify-between w-full mb-1 px-1">
+                <span class="font-bold text-blue-400 text-xl">PLAYER 1</span>
+                <span class="font-extrabold text-blue-300 text-2xl" id="p1ScoreText">0</span>
+            </div>
+            <div class="w-full bg-gray-700 h-6 rounded-full overflow-hidden flex justify-end">
+                <!-- P1 그래프는 오른쪽으로 차오름 -->
+                <div id="p1Bar" class="h-full bg-gradient-to-r from-blue-700 to-blue-400 score-bar w-0"></div>
+            </div>
+        </div>
+
+        <!-- P2 점수 바 -->
+        <div class="flex flex-col items-end w-full">
+            <div class="flex justify-between w-full mb-1 px-1">
+                <span class="font-extrabold text-red-300 text-2xl" id="p2ScoreText">0</span>
+                <span class="font-bold text-red-400 text-xl">PLAYER 2</span>
+            </div>
+            <div class="w-full bg-gray-700 h-6 rounded-full overflow-hidden flex justify-start">
+                <!-- P2 그래프는 왼쪽으로 차오름 -->
+                <div id="p2Bar" class="h-full bg-gradient-to-l from-red-700 to-red-400 score-bar w-0"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 메인 비디오/캔버스 영역 -->
+    <main class="flex-grow flex flex-col items-center justify-start p-4">
+        
+        <div class="relative w-full max-w-6xl bg-black rounded-2xl overflow-hidden shadow-2xl border-4 border-gray-700 flex aspect-video">
+            
+            <!-- 로딩 인디케이터 -->
+            <div id="loadingIndicator" class="absolute inset-0 z-20 bg-black/80 flex flex-col items-center justify-center">
+                <div class="animate-spin rounded-full h-14 w-14 border-4 border-emerald-400 border-t-transparent mb-4"></div>
+                <p class="text-emerald-400 font-medium text-lg">AI 모델 2개를 초기화 중입니다...</p>
+                <p class="text-gray-400 text-sm mt-2">브라우저의 카메라 권한을 허용해주세요.</p>
+            </div>
+
+            <!-- 분할 경계선 -->
+            <div class="absolute inset-y-0 left-1/2 w-2 bg-yellow-400 z-10 transform -translate-x-1/2 shadow-[0_0_10px_rgba(250,204,21,0.8)] border-x border-yellow-200"></div>
+
+            <!-- 숨겨진 비디오 요소 -->
+            <video id="inputVideo" class="hidden" autoplay playsinline></video>
+            
+            <!-- P1 화면 (왼쪽) -->
+            <div class="w-1/2 h-full relative">
+                <canvas id="outputCanvas1" class="w-full h-full object-cover"></canvas>
+                <div class="absolute bottom-4 left-4 bg-blue-900/80 px-4 py-2 rounded-lg font-bold text-blue-200 border border-blue-500">P1 영역</div>
+            </div>
+
+            <!-- P2 화면 (오른쪽) -->
+            <div class="w-1/2 h-full relative">
+                <canvas id="outputCanvas2" class="w-full h-full object-cover"></canvas>
+                <div class="absolute bottom-4 right-4 bg-red-900/80 px-4 py-2 rounded-lg font-bold text-red-200 border border-red-500">P2 영역</div>
+            </div>
+            
+        </div>
+
+        <!-- 옵션 버튼 및 기록 -->
+        <div class="w-full max-w-6xl mt-4 flex gap-4">
+            <button id="toggleButton" class="px-6 py-2 bg-gray-700 hover:bg-gray-600 border border-gray-500 text-white rounded-lg font-semibold transition-colors">
+                스켈레톤 숨기기
+            </button>
+        </div>
+        
+        <div class="w-full max-w-6xl mt-4 bg-gray-800 rounded-xl p-4 shadow-lg border border-gray-700">
+            <h2 class="text-xl font-bold text-white mb-3 border-b border-gray-600 pb-2">최종 승리 기록</h2>
+            <ul id="scoreHistory" class="space-y-2 text-gray-300 max-h-40 overflow-y-auto pr-2">
+                <li id="emptyRecordText" class="text-gray-500 italic">아직 기록이 없습니다. 대결을 시작해보세요!</li>
+            </ul>
+        </div>
+    </main>
+
+    <script>
+        // DOM 요소
+        const videoElement = document.getElementById('inputVideo');
+        const canvas1 = document.getElementById('outputCanvas1');
+        const canvas2 = document.getElementById('outputCanvas2');
+        const ctx1 = canvas1.getContext('2d');
+        const ctx2 = canvas2.getContext('2d');
+        const loadingIndicator = document.getElementById('loadingIndicator');
+        const toggleButton = document.getElementById('toggleButton');
+        
+        // UI 요소
+        const p1ScoreText = document.getElementById('p1ScoreText');
+        const p2ScoreText = document.getElementById('p2ScoreText');
+        const p1Bar = document.getElementById('p1Bar');
+        const p2Bar = document.getElementById('p2Bar');
+        const timerDisplay = document.getElementById('timerDisplay');
+        const startGameBtn = document.getElementById('startGameBtn');
+        const scoreHistory = document.getElementById('scoreHistory');
+        const emptyRecordText = document.getElementById('emptyRecordText');
+
+        // 게임 상태 및 변수
+        let gameState = 'idle'; // 'idle', 'playing', 'finished'
+        let timeLeft = 30;
+        let timerInterval = null;
+        let roundCount = 0;
+        let showSkeleton = true;
+
+        const JITTER_THRESHOLD = 0.003;
+        const SCORE_MULTIPLIER = 100;
+
+        // 플레이어별 데이터 구조
+        const player1 = { score: 0, prevLandmarks: null, loaded: false };
+        const player2 = { score: 0, prevLandmarks: null, loaded: false };
+
+        // 프레임 전처리용 숨겨진 캔버스 (거울모드 처리 및 자르기 용도)
+        const hiddenCanvas = document.createElement('canvas');
+        const hiddenCtx = hiddenCanvas.getContext('2d', { willReadFrequently: true });
+        const p1Feed = document.createElement('canvas');
+        const p2Feed = document.createElement('canvas');
+
+        // 가중치 및 거리 계산
+        function getJointWeight(index) {
+            if ([13, 14, 15, 16, 17, 18, 19, 20, 21, 22].includes(index)) return 3.0; // 팔
+            if ([25, 26, 27, 28, 29, 30, 31, 32].includes(index)) return 3.0; // 다리
+            return 1.0;
+        }
+
+        function calculateDistance(lm1, lm2) {
+            return Math.sqrt(Math.pow(lm2.x - lm1.x, 2) + Math.pow(lm2.y - lm1.y, 2));
+        }
+
+        // 점수 UI 및 막대 그래프 업데이트
+        function updateScoreUI() {
+            p1ScoreText.textContent = Math.floor(player1.score).toLocaleString();
+            p2ScoreText.textContent = Math.floor(player2.score).toLocaleString();
+
+            // 그래프 그리기 (상대 평가 레이스 모드)
+            const maxScore = Math.max(1000, player1.score, player2.score) * 1.1; 
+            
+            const p1Pct = Math.min(100, (player1.score / maxScore) * 100);
+            const p2Pct = Math.min(100, (player2.score / maxScore) * 100);
+
+            p1Bar.style.width = `${p1Pct}%`;
+            p2Bar.style.width = `${p2Pct}%`;
+        }
+
+        // 공통 점수 계산 로직
+        function processMovement(results, playerObj) {
+            if (results.poseLandmarks && gameState === 'playing') {
+                if (playerObj.prevLandmarks) {
+                    let frameScore = 0;
+                    for (let i = 0; i < results.poseLandmarks.length; i++) {
+                        const currentLm = results.poseLandmarks[i];
+                        const prevLm = playerObj.prevLandmarks[i];
+
+                        if (currentLm.visibility < 0.5 || prevLm.visibility < 0.5) continue;
+
+                        const distance = calculateDistance(prevLm, currentLm);
+                        if (distance > JITTER_THRESHOLD) {
+                            frameScore += distance * getJointWeight(i) * SCORE_MULTIPLIER;
+                        }
+                    }
+                    playerObj.score += frameScore;
+                }
+                playerObj.prevLandmarks = results.poseLandmarks.map(lm => ({...lm}));
+            } else {
+                // 게임 중이 아니면 랜드마크 위치만 갱신
+                playerObj.prevLandmarks = results.poseLandmarks ? results.poseLandmarks.map(lm => ({...lm})) : null;
+            }
+        }
+
+        // 로딩 체크 로직
+        function checkLoading() {
+            if (player1.loaded && player2.loaded && loadingIndicator.style.display !== 'none') {
+                loadingIndicator.style.display = 'none';
+            }
+        }
+
+        // Player 1 결과 처리
+        function onResults1(results) {
+            player1.loaded = true; checkLoading();
+            
+            // 캔버스 사이즈 동기화
+            if (canvas1.width !== results.image.width) {
+                canvas1.width = results.image.width;
+                canvas1.height = results.image.height;
+            }
+            ctx1.save();
+            ctx1.clearRect(0, 0, canvas1.width, canvas1.height);
+            ctx1.drawImage(results.image, 0, 0, canvas1.width, canvas1.height);
+
+            if (results.poseLandmarks && showSkeleton) {
+                drawConnectors(ctx1, results.poseLandmarks, POSE_CONNECTIONS, { color: '#60A5FA', lineWidth: 4 }); // 파란 선
+                drawLandmarks(ctx1, results.poseLandmarks, { color: '#1D4ED8', lineWidth: 2, radius: 3 }); // 파란 점
+            }
+            
+            processMovement(results, player1);
+            updateScoreUI();
+            ctx1.restore();
+        }
+
+        // Player 2 결과 처리
+        function onResults2(results) {
+            player2.loaded = true; checkLoading();
+
+            if (canvas2.width !== results.image.width) {
+                canvas2.width = results.image.width;
+                canvas2.height = results.image.height;
+            }
+            ctx2.save();
+            ctx2.clearRect(0, 0, canvas2.width, canvas2.height);
+            ctx2.drawImage(results.image, 0, 0, canvas2.width, canvas2.height);
+
+            if (results.poseLandmarks && showSkeleton) {
+                drawConnectors(ctx2, results.poseLandmarks, POSE_CONNECTIONS, { color: '#F87171', lineWidth: 4 }); // 빨간 선
+                drawLandmarks(ctx2, results.poseLandmarks, { color: '#B91C1C', lineWidth: 2, radius: 3 }); // 빨간 점
+            }
+            
+            processMovement(results, player2);
+            updateScoreUI();
+            ctx2.restore();
+        }
+
+        // MediaPipe 모델 옵션
+        const poseOptions = {
+            modelComplexity: 0, 
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        };
+
+        const pose1 = new Pose({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}` });
+        pose1.setOptions(poseOptions); 
+        pose1.onResults(onResults1);
+
+        const pose2 = new Pose({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}` });
+        pose2.setOptions(poseOptions); 
+        pose2.onResults(onResults2);
+
+        // 카메라 설정
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                const w = videoElement.videoWidth;
+                const h = videoElement.videoHeight;
+                
+                if (w === 0 || h === 0) return;
+
+                // 1. 초기 셋팅
+                if (hiddenCanvas.width !== w) {
+                    hiddenCanvas.width = w; hiddenCanvas.height = h;
+                    p1Feed.width = w / 2; p1Feed.height = h;
+                    p2Feed.width = w / 2; p2Feed.height = h;
+                }
+
+                // 2. 거울 효과(좌우 반전)를 적용하여 hiddenCanvas에 전체 원본 복사
+                hiddenCtx.save();
+                hiddenCtx.translate(w, 0);
+                hiddenCtx.scale(-1, 1);
+                hiddenCtx.drawImage(videoElement, 0, 0, w, h);
+                hiddenCtx.restore();
+
+                // 3. P1(왼쪽)과 P2(오른쪽) 영역을 잘라내어 별도의 피드로 만듦
+                const p1Ctx = p1Feed.getContext('2d');
+                const p2Ctx = p2Feed.getContext('2d');
+                
+                p1Ctx.drawImage(hiddenCanvas, 0, 0, w/2, h, 0, 0, w/2, h);
+                p2Ctx.drawImage(hiddenCanvas, w/2, 0, w/2, h, 0, 0, w/2, h);
+
+                // 4. 각각의 모델로 이미지 전송
+                await Promise.all([
+                    pose1.send({ image: p1Feed }),
+                    pose2.send({ image: p2Feed })
+                ]);
+            },
+            width: 1280,
+            height: 720
+        });
+
+        // 앱 초기화: Wasm 모듈 충돌을 방지하기 위해 모델들을 순차적으로 초기화
+        async function startApp() {
+            try {
+                // 순차적 초기화 적용
+                await pose1.initialize();
+                await pose2.initialize();
+                
+                // 모델 로드가 완료된 후 카메라 시작
+                await camera.start();
+            } catch (err) {
+                console.error(err);
+                loadingIndicator.innerHTML = `<p class="text-red-400 font-bold">초기화 또는 카메라 권한 오류</p>`;
+            }
+        }
+
+        // 애플리케이션 시작
+        startApp();
+
+        // --- 게임 진행 로직 ---
+        startGameBtn.addEventListener('click', () => {
+            if (gameState === 'playing' || !player1.loaded || !player2.loaded) return;
+            
+            player1.score = 0; player2.score = 0;
+            player1.prevLandmarks = null; player2.prevLandmarks = null;
+            timeLeft = 30;
+            gameState = 'playing';
+            
+            timerDisplay.textContent = timeLeft;
+            startGameBtn.disabled = true;
+            startGameBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            startGameBtn.textContent = '대결 진행 중...';
+            updateScoreUI();
+
+            timerInterval = setInterval(() => {
+                timeLeft--;
+                timerDisplay.textContent = timeLeft;
+                if (timeLeft <= 0) endGame();
+            }, 1000);
+        });
+
+        function endGame() {
+            clearInterval(timerInterval);
+            gameState = 'finished';
+            
+            startGameBtn.disabled = false;
+            startGameBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+            startGameBtn.textContent = '다시 시작 (30초)';
+            
+            if (emptyRecordText) emptyRecordText.style.display = 'none';
+            
+            // 승패 판정
+            let resultText = "";
+            let bgColor = "";
+            let p1Fmt = Math.floor(player1.score).toLocaleString();
+            let p2Fmt = Math.floor(player2.score).toLocaleString();
+
+            if (player1.score > player2.score) {
+                resultText = `🏆 PLAYER 1 승리!`;
+                bgColor = "bg-blue-900 border-blue-500";
+            } else if (player2.score > player1.score) {
+                resultText = `🏆 PLAYER 2 승리!`;
+                bgColor = "bg-red-900 border-red-500";
+            } else {
+                resultText = `🤝 무승부!`;
+                bgColor = "bg-gray-700 border-gray-500";
+            }
+
+            roundCount++;
+            const li = document.createElement('li');
+            li.className = `flex justify-between items-center px-4 py-3 rounded-lg shadow border ${bgColor}`;
+            li.innerHTML = `
+                <span class="font-bold text-white tracking-wide">Round ${roundCount} - ${resultText}</span>
+                <span class="text-gray-300 font-medium">P1: ${p1Fmt} 점 <span class="mx-2 text-gray-500">|</span> P2: ${p2Fmt} 점</span>
+            `;
+            scoreHistory.prepend(li);
+        }
+
+        // 옵션 버튼
+        toggleButton.addEventListener('click', () => {
+            showSkeleton = !showSkeleton;
+            toggleButton.textContent = showSkeleton ? '스켈레톤 숨기기' : '스켈레톤 보이기';
+            toggleButton.classList.toggle('bg-emerald-600', showSkeleton);
+            toggleButton.classList.toggle('bg-gray-700', !showSkeleton);
+        });
+    </script>
+</body>
+</html>
